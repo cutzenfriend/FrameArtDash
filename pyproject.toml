@@ -34,8 +34,8 @@ fad = "frameartdash.cli:main"
 frameartdash = "frameartdash.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/cutzenfriend/FrameArtDash"
-Issues = "https://github.com/cutzenfriend/FrameArtDash/issues"
+Homepage = "https://github.com/konetzed/FrameArtDash"
+Issues = "https://github.com/konetzed/FrameArtDash/issues"
 
 [tool.hatch.version]
 path = "src/frameartdash/__init__.py"

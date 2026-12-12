@@ -1,6 +1,6 @@
 services:
   frameartdash:
-    image: ghcr.io/cutzenfriend/frameartdash:latest
+    image: ghcr.io/konetzed/frameartdash:latest
     container_name: frameartdash
     restart: unless-stopped
     environment:
