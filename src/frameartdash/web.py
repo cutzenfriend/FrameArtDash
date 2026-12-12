@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import logging
+import os
 import signal
 import time
 from importlib import resources
@@ -47,6 +48,24 @@ def _spawn(coro) -> asyncio.Task:
     _background.add(task)
     task.add_done_callback(_background.discard)
     return task
+
+
+DEFAULT_REPO_URL = "https://github.com/konetzed/FrameArtDash"
+
+
+def source_url() -> str:
+    """Where this build's code lives: the exact commit when the image knows it, else the repo.
+
+    The image build sets FAD_REPO_URL and FAD_COMMIT; anything else falls back to the repo page.
+    Only http(s) URLs are returned, so the value is safe to use as a link target.
+    """
+    repo = (os.environ.get("FAD_REPO_URL") or DEFAULT_REPO_URL).rstrip("/")
+    if not repo.startswith(("https://", "http://")):
+        repo = DEFAULT_REPO_URL
+    commit = os.environ.get("FAD_COMMIT", "").strip()
+    if commit and all(c in "0123456789abcdef" for c in commit.lower()):
+        return f"{repo}/commit/{commit}"
+    return repo
 
 
 class LogBuffer(logging.Handler):
@@ -168,6 +187,7 @@ async def status(request: web.Request) -> web.Response:
     return web.json_response(
         {
             "version": __version__,
+            "source_url": source_url(),
             "configured": s.configured,
             "frame_host": s.frame_host,
             "target_url": s.target_url,

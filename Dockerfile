@@ -38,6 +38,12 @@ RUN apt-get update \
  && rm -rf /wheels /var/lib/apt/lists/* /var/cache/apt/* /root/.cache /tmp/* \
  && fad --version
 
+# Set by CI; the web UI links its version label to the commit these point at.
+ARG REPO_URL=""
+ARG COMMIT=""
+ENV FAD_REPO_URL=$REPO_URL \
+    FAD_COMMIT=$COMMIT
+
 VOLUME /data
 EXPOSE 8080
 

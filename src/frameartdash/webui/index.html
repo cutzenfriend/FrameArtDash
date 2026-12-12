@@ -27,6 +27,8 @@
   header .wrap { display:flex; align-items:center; gap:16px; padding-top:14px; padding-bottom:14px; }
   .brand { display:flex; align-items:center; gap:10px; font:500 20px var(--serif); letter-spacing:.01em; }
   .brand svg { width:26px; height:26px; }
+  .brand small a { color:inherit; text-decoration:none; }
+  .brand small a:hover { color:var(--accent, #c9a96e); text-decoration:underline; }
   .brand small { font:11px var(--sans); color:var(--muted); letter-spacing:.14em; text-transform:uppercase; margin-left:4px; }
   .spacer { flex:1; }
   .pill { display:inline-flex; align-items:center; gap:8px; padding:5px 12px; border:1px solid var(--line2); border-radius:999px; font-size:13px; color:var(--muted); white-space:nowrap; }
@@ -141,7 +143,7 @@
   <div class="wrap">
     <div class="brand">
       <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2" y="5" width="28" height="22" rx="2" fill="#0f1216" stroke="#c9a96e" stroke-width="2"/><rect x="7" y="10" width="18" height="12" fill="#c9a96e" opacity=".85"/></svg>
-      FrameArtDash<small id="version"></small>
+      FrameArtDash<small><a id="version" target="_blank" rel="noopener noreferrer"></a></small>
     </div>
     <div class="spacer"></div>
     <span class="pill test" id="testPill">Test mode · TV not contacted</span>
@@ -253,6 +255,7 @@ $("zoom").addEventListener("click", () => $("zoom").close());
 async function loadStatus() {
   try { status = await api("/api/status"); } catch { return; }
   $("version").textContent = "v" + status.version;
+  if (status.source_url) $("version").href = status.source_url;
   $("setupBanner").classList.toggle("show", !status.configured || !status.frame_host);
 
   $("loopDot").className = "dot " + (status.busy ? "busy" : dotClass(status.last_result?.status));

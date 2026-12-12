@@ -179,3 +179,32 @@ async def test_full_key_needs_login_and_is_not_cached(client):
     assert rotated.headers["Cache-Control"] == "no-store"
     new = (await rotated.json())["api_key"]
     assert new != old and client.auth.check_api_key(new) and not client.auth.check_api_key(old)
+
+
+def test_source_url_prefers_the_commit_and_ignores_bad_input(monkeypatch):
+    from frameartdash.web import DEFAULT_REPO_URL, source_url
+
+    for var in ("FAD_REPO_URL", "FAD_COMMIT"):
+        monkeypatch.delenv(var, raising=False)
+    assert source_url() == DEFAULT_REPO_URL
+
+    monkeypatch.setenv("FAD_REPO_URL", "https://github.com/someone/FrameArtDash/")
+    assert source_url() == "https://github.com/someone/FrameArtDash"
+    monkeypatch.setenv("FAD_COMMIT", "39450e7ab")
+    assert source_url() == "https://github.com/someone/FrameArtDash/commit/39450e7ab"
+
+    # not hex: ignored, never put into a link
+    monkeypatch.setenv("FAD_COMMIT", "main; <script>")
+    assert source_url() == "https://github.com/someone/FrameArtDash"
+    # not http(s): falls back to the default repo
+    monkeypatch.setenv("FAD_REPO_URL", "javascript:alert(1)")
+    monkeypatch.setenv("FAD_COMMIT", "")
+    assert source_url() == DEFAULT_REPO_URL
+
+
+async def test_status_carries_the_source_url(client, monkeypatch):
+    monkeypatch.setenv("FAD_REPO_URL", "https://github.com/konetzed/FrameArtDash")
+    monkeypatch.setenv("FAD_COMMIT", "e8ebf4e")
+    await login(client)
+    status = await (await client.get("/api/status")).json()
+    assert status["source_url"] == "https://github.com/konetzed/FrameArtDash/commit/e8ebf4e"
