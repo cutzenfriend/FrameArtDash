@@ -219,3 +219,70 @@ async def _tiny_jpeg() -> bytes:
     buf = io.BytesIO()
     Image.new("RGB", (2, 2), (200, 30, 30)).save(buf, "JPEG")
     return buf.getvalue()
+
+
+def _weather_html(options, extra_states=None):
+    from frameartdash.cards.data import CardData
+    from frameartdash.cards.html import card_weather
+
+    states = {
+        "weather.home": {
+            "entity_id": "weather.home",
+            "state": "partlycloudy",
+            "attributes": {
+                "temperature": 46.0,
+                "temperature_unit": "°F",
+                "humidity": 73,
+                "wind_speed": 10.0,
+                "wind_speed_unit": "mph",
+            },
+        },
+        **(extra_states or {}),
+    }
+    data = CardData(now=NOW, locale=Locale("en"), states=states)
+    return card_weather({}, {"entity": "weather.home", "forecast_days": 0, **options}, data)
+
+
+def _sensor(eid, state, unit):
+    return {eid: {"entity_id": eid, "state": state, "attributes": {"unit_of_measurement": unit}}}
+
+
+def test_weather_card_defaults_to_the_weather_entity():
+    html = _weather_html({})
+    assert "46.0" in html and "73 %" in html and "10 mph" in html
+
+
+def test_weather_card_uses_override_sensors_with_their_own_units():
+    states = {
+        **_sensor("sensor.station_temp", "31.604", "°F"),
+        **_sensor("sensor.station_humidity", "91.39", "%"),
+        **_sensor("sensor.station_wind", "3.1", "mph"),
+    }
+    html = _weather_html(
+        {
+            "temp_entity": "sensor.station_temp",
+            "humidity_entity": "sensor.station_humidity",
+            "wind_entity": "sensor.station_wind",
+        },
+        states,
+    )
+    assert "31.6" in html and "46.0" not in html
+    assert "91 %" in html and "73" not in html
+    assert "3 mph" in html and "10 mph" not in html
+    assert "Partly cloudy" in html  # condition still comes from the weather entity
+
+
+def test_weather_card_override_without_a_number_shows_a_dash_not_the_forecast_value():
+    html = _weather_html(
+        {"temp_entity": "sensor.station_temp"}, _sensor("sensor.station_temp", "unavailable", "°F")
+    )
+    assert "46.0" not in html
+    assert "–" in html
+    missing = _weather_html({"temp_entity": "sensor.not_there"})
+    assert "46.0" not in missing
+
+
+def test_weather_card_overrides_are_independent():
+    html = _weather_html({"temp_entity": "sensor.station_temp"}, _sensor("sensor.station_temp", "20", "°C"))
+    assert "20.0" in html and "°C" in html
+    assert "73 %" in html and "10 mph" in html  # humidity and wind untouched
