@@ -48,6 +48,11 @@ class Auth:
         self._api_key_file = data_dir / "api-key.txt"
         self.api_key = _read_or_create(self._api_key_file, lambda: secrets.token_urlsafe(24))
 
+    @property
+    def api_key_hint(self) -> str:
+        """What the status page may show: enough to tell keys apart, not enough to use one."""
+        return "•" * 8 + self.api_key[-4:]
+
     def check_password(self, password: str) -> bool:
         return hmac.compare_digest(password.encode(), self.password.encode())
 

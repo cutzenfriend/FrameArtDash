@@ -184,7 +184,7 @@ async def status(request: web.Request) -> web.Response:
             "dry_run": s.dry_run,
             "layout": s.layout,
             "pairing": request.app[WEBSTATE]["pairing"],
-            "api_key": request.app[AUTH].api_key,
+            "api_key_hint": request.app[AUTH].api_key_hint,
         }
     )
 
@@ -248,8 +248,18 @@ async def pair(request: web.Request) -> web.Response:
     return web.json_response(pairing, status=202)
 
 
+def _no_store(response: web.Response) -> web.Response:
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+async def get_api_key(request: web.Request) -> web.Response:
+    """The full key, only on request (the status poll runs every few seconds and shows a hint)."""
+    return _no_store(web.json_response({"api_key": request.app[AUTH].api_key}))
+
+
 async def rotate_api_key(request: web.Request) -> web.Response:
-    return web.json_response({"api_key": request.app[AUTH].rotate_api_key()})
+    return _no_store(web.json_response({"api_key": request.app[AUTH].rotate_api_key()}))
 
 
 async def logs(request: web.Request) -> web.Response:
@@ -472,6 +482,7 @@ def build_app(service: Service, store: SettingsStore, auth: Auth, run_loop: bool
     r.add_get("/api/history/{name}", history_image)
     r.add_get("/api/tv", tv_info)
     r.add_post("/api/pair", pair)
+    r.add_get("/api/api-key", get_api_key)
     r.add_post("/api/api-key", rotate_api_key)
     r.add_get("/api/backgrounds", list_backgrounds)
     r.add_post("/api/backgrounds", upload_background)

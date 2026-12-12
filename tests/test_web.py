@@ -154,3 +154,28 @@ async def test_card_editor_endpoints(client):
     assert canvas.status == 200 and "Home Assistant" in await canvas.text()
     assert (await client.get("/static/mdi.json")).status == 200
     assert (await client.get("/static/../settings.json")).status == 404
+
+
+async def test_status_shows_only_a_key_hint(client):
+    await login(client)
+    status = await (await client.get("/api/status")).json()
+    key = client.auth.api_key
+    assert "api_key" not in status
+    assert status["api_key_hint"].endswith(key[-4:])
+    assert key not in json.dumps(status)
+    assert key[:-4] not in status["api_key_hint"]
+
+
+async def test_full_key_needs_login_and_is_not_cached(client):
+    assert (await client.get("/api/api-key")).status == 401
+    await login(client)
+    resp = await client.get("/api/api-key")
+    assert resp.status == 200
+    assert resp.headers["Cache-Control"] == "no-store"
+    assert (await resp.json())["api_key"] == client.auth.api_key
+    # rotating returns the new key, also uncached, and the old one stops working
+    old = client.auth.api_key
+    rotated = await client.post("/api/api-key")
+    assert rotated.headers["Cache-Control"] == "no-store"
+    new = (await rotated.json())["api_key"]
+    assert new != old and client.auth.check_api_key(new) and not client.auth.check_api_key(old)

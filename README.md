@@ -223,7 +223,7 @@ FrameArtDash hides the header and sidebar itself (*Hide header and sidebar*). If
 
 ### Refresh from an automation
 
-The web UI shows a ready-made snippet with your API key:
+The web UI shows a ready-made snippet; **Copy snippet** puts it on your clipboard with the real API key filled in (the page itself only shows the last four characters of the key):
 
 ```yaml
 rest_command:
