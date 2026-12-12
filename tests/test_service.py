@@ -22,6 +22,7 @@ class FakeFrame:
         self.images: list[str] = ["MY_F0001"]  # someone else's upload
         self.selected: str | None = None
         self.calls: list[str] = []
+        self.shown: list[bool] = []
         self.fail_select = False
         self._n = 100
 
@@ -35,11 +36,12 @@ class FakeFrame:
         self.calls.append(f"upload {cid}")
         return cid
 
-    async def select(self, cid):
+    async def select(self, cid, show=False):
         if self.fail_select:
             raise RuntimeError("select failed")
         assert cid in self.images
         self.selected = cid
+        self.shown.append(show)
         self.calls.append(f"select {cid}")
 
     async def delete(self, cids):
@@ -245,3 +247,17 @@ async def test_cards_layout_uses_card_renderer(tmp_path):
 def test_cards_mode_needs_ha_credentials():
     s = Settings.from_env({"LAYOUT": "cards"})
     assert not s.configured and "Home Assistant" in s.not_configured_reason
+
+
+async def test_select_shows_immediately_only_in_art_mode(tmp_path):
+    art = FakeFrame(power="art")
+    await _service(tmp_path / "a", art, ["11.1"]).run_cycle()
+    assert art.shown == [True]
+
+    watching_tv = FakeFrame(power="tv")
+    await _service(tmp_path / "b", watching_tv, ["11.1"]).run_cycle()
+    assert watching_tv.shown == [False]  # never interrupt live TV
+
+    on = FakeFrame(power="on")
+    await _service(tmp_path / "c", on, ["11.1"]).run_cycle()
+    assert on.shown == [False]
