@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import json
 import logging
 import os
 import signal
@@ -12,7 +13,7 @@ from importlib import resources
 
 from aiohttp import web
 
-from frameartdash import __version__, frame as frame_mod
+from frameartdash import __version__, api_v1, frame as frame_mod
 from frameartdash.auth import COOKIE, SESSION_DAYS, Auth
 from frameartdash.backgrounds import BackgroundError, Backgrounds
 from frameartdash.cards import page as cards_page
@@ -20,16 +21,22 @@ from frameartdash.cards.schema import schema_json
 from frameartdash.cards.store import LayoutError, LayoutStore
 from frameartdash.config import FIELDS, GROUPS, SECRET_KEYS, ConfigError, SettingsStore
 from frameartdash.ha import HAClient, HAError
+from frameartdash.keys import KeyRejected, KeyStore
 from frameartdash.service import Service
+from frameartdash.webcommon import (
+    AUTH,
+    BACKGROUNDS,
+    KEYS,
+    LOOP,
+    SERVICE,
+    STORE,
+    WEBSTATE,
+    json_error as _json_error,
+    no_store as _no_store,
+    spawn as _spawn,
+)
 
 log = logging.getLogger(__name__)
-
-SERVICE = web.AppKey("service", Service)
-STORE = web.AppKey("store", SettingsStore)
-AUTH = web.AppKey("auth", Auth)
-BACKGROUNDS = web.AppKey("backgrounds", Backgrounds)
-WEBSTATE = web.AppKey("webstate", dict)
-LOOP = web.AppKey("loop", asyncio.Task)
 
 PUBLIC = {"/login", "/healthz", "/refresh", "/favicon.svg"}
 STATIC_TYPES = {
@@ -38,17 +45,6 @@ STATIC_TYPES = {
     ".js": "text/javascript",
     ".css": "text/css",
 }
-
-# Keeps references to fire-and-forget tasks so they are not garbage collected.
-_background: set[asyncio.Task] = set()
-
-
-def _spawn(coro) -> asyncio.Task:
-    task = asyncio.create_task(coro)
-    _background.add(task)
-    task.add_done_callback(_background.discard)
-    return task
-
 
 DEFAULT_REPO_URL = "https://github.com/konetzed/FrameArtDash"
 
@@ -90,10 +86,6 @@ def _page(name: str) -> str:
     return resources.files("frameartdash.webui").joinpath(name).read_text(encoding="utf-8")
 
 
-def _json_error(message: str, status: int = 400) -> web.Response:
-    return web.json_response({"error": message}, status=status)
-
-
 # -- auth -------------------------------------------------------------------
 
 
@@ -103,6 +95,18 @@ async def auth_middleware(request: web.Request, handler):
         return await handler(request)
     if request.app[AUTH].check_session(request.cookies.get(COOKIE)):
         return await handler(request)
+    # Decided by the matched handler, not by the URL, so no path trick can widen a key.
+    if scopes := getattr(request.match_info.handler, "fad_scopes", None):
+        header = request.headers.get("Authorization", "")
+        token = header.removeprefix("Bearer ").strip() if header.startswith("Bearer ") else ""
+        if key := request.app[KEYS].check(token):
+            if key["scope"] not in scopes:
+                return _json_error(f"a key with scope '{key['scope']}' may not do this", 403)
+            request["key"] = key
+            return await handler(request)
+        if token:
+            await asyncio.sleep(1)  # slow down guessing
+        return _json_error("missing or invalid API key", 401)
     if request.path.startswith("/api/"):
         return _json_error("not logged in", 401)
     raise web.HTTPFound("/login")
@@ -268,11 +272,6 @@ async def pair(request: web.Request) -> web.Response:
     return web.json_response(pairing, status=202)
 
 
-def _no_store(response: web.Response) -> web.Response:
-    response.headers["Cache-Control"] = "no-store"
-    return response
-
-
 async def get_api_key(request: web.Request) -> web.Response:
     """The full key, only on request (the status poll runs every few seconds and shows a hint)."""
     return _no_store(web.json_response({"api_key": request.app[AUTH].api_key}))
@@ -280,6 +279,35 @@ async def get_api_key(request: web.Request) -> web.Response:
 
 async def rotate_api_key(request: web.Request) -> web.Response:
     return _no_store(web.json_response({"api_key": request.app[AUTH].rotate_api_key()}))
+
+
+async def api_status(request: web.Request) -> web.Response:
+    """The status without web-UI-only details, for ``/api/v1``."""
+    full = json.loads((await status(request)).text)
+    return web.json_response({k: full[k] for k in api_v1.STATUS_FIELDS})
+
+
+async def list_keys(request: web.Request) -> web.Response:
+    return web.json_response({"keys": request.app[KEYS].list()})
+
+
+async def create_key(request: web.Request) -> web.Response:
+    try:
+        body = await request.json()
+        entry, token = request.app[KEYS].create(body.get("name"), body.get("scope"))
+    except KeyRejected as e:
+        return _json_error(str(e))
+    except (ValueError, AttributeError):
+        return _json_error("expected a name and a scope")
+    log.info("API key created: %s (%s)", entry["name"], entry["scope"])
+    return _no_store(web.json_response({**entry, "key": token}, status=201))
+
+
+async def delete_key(request: web.Request) -> web.Response:
+    if not request.app[KEYS].delete(request.match_info["id"]):
+        raise web.HTTPNotFound()
+    log.info("API key revoked")
+    return web.json_response({"status": "deleted"})
 
 
 async def logs(request: web.Request) -> web.Response:
@@ -368,15 +396,6 @@ async def background_image(request: web.Request) -> web.FileResponse:
     return _file(request.app[BACKGROUNDS].path(request.match_info["name"], thumb=thumb))
 
 
-async def delete_background(request: web.Request) -> web.Response:
-    name = request.match_info["name"]
-    if request.app[STORE].effective().get("BG_IMAGE") == name:
-        return _json_error("This background is in use. Select another one first.", 409)
-    if not request.app[BACKGROUNDS].delete(name):
-        raise web.HTTPNotFound()
-    return web.json_response({"status": "deleted"})
-
-
 # -- card layout ----------------------------------------------------------------
 
 
@@ -393,6 +412,8 @@ async def put_cards(request: web.Request) -> web.Response:
         layout = _layouts(request).save(await request.json())
     except (ValueError, LayoutError) as e:
         return _json_error(str(e))
+    except (TypeError, AttributeError, KeyError):
+        return _json_error("layout does not match the card schema")
     return web.json_response(layout)
 
 
@@ -485,6 +506,7 @@ def build_app(service: Service, store: SettingsStore, auth: Auth, run_loop: bool
     app[STORE] = store
     app[AUTH] = auth
     app[BACKGROUNDS] = Backgrounds(service.settings.backgrounds_dir)
+    app[KEYS] = KeyStore(service.settings.data_dir / "keys.json")
     app[WEBSTATE] = {"pairing": {"state": "idle", "message": ""}}
 
     r = app.router
@@ -510,13 +532,27 @@ def build_app(service: Service, store: SettingsStore, auth: Auth, run_loop: bool
     r.add_get("/api/backgrounds", list_backgrounds)
     r.add_post("/api/backgrounds", upload_background)
     r.add_get("/api/backgrounds/{name}", background_image)
-    r.add_delete("/api/backgrounds/{name}", delete_background)
+    r.add_delete("/api/backgrounds/{id}", api_v1.delete_art)
+    r.add_get("/api/keys", list_keys)
+    r.add_post("/api/keys", create_key)
+    r.add_delete("/api/keys/{id}", delete_key)
     r.add_get("/static/{name}", static_file)
     r.add_get("/canvas.html", canvas)
     r.add_get("/api/cards", get_cards)
     r.add_put("/api/cards", put_cards)
     r.add_get("/api/cards/schema", cards_schema)
     r.add_get("/api/ha/entities", ha_entities)
+    api_v1.add_routes(
+        r,
+        {
+            "status": api_status,
+            "get_cards": get_cards,
+            "put_cards": put_cards,
+            "cards_schema": cards_schema,
+            "ha_entities": ha_entities,
+            "refresh": refresh_api,
+        },
+    )
 
     if run_loop:
 

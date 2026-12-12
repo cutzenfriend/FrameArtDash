@@ -92,6 +92,23 @@ class Service:
         self.preview_pending = True
         self._wake.set()
 
+    async def show_now(self, settings: Settings) -> CycleResult:
+        """Use new look settings and push right away (the user asked for this picture)."""
+        self.settings = settings
+        self.preview_pending = True
+        return await self.run_cycle(force=True)
+
+    async def render_draft(self, settings: Settings, layout: dict | None = None):
+        """The finished picture for trial settings or a trial card layout. Saves nothing and
+        never contacts the TV."""
+        async with self.lock:
+            if settings.layout == "cards":
+                layout = layout or LayoutStore(settings.cards_file).load()
+                shot = compose.load(await self.card_renderer(settings, layout))
+                return shot if shot.size == settings.output_size else shot.resize(settings.output_size)
+            shot = compose.load(await self.renderer(settings))
+            return await asyncio.to_thread(compose.compose, shot, settings)
+
     # -- cycle ---------------------------------------------------------------
 
     async def run_cycle(self, force: bool = False, upload: bool = True) -> CycleResult:

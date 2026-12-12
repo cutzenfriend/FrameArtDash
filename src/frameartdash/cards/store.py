@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 from pathlib import Path
 
@@ -12,6 +13,10 @@ from frameartdash.cards.schema import COMMON, STYLE, TYPES, defaults, style_defa
 
 class LayoutError(ValueError):
     pass
+
+
+# Colors end up inside CSS, where anything else (url(...), extra rules) has no business.
+_COLOR = re.compile(r"#[0-9a-fA-F]{3,8}|var\(--accent\)|[a-zA-Z]{1,30}|")
 
 
 def _clamp(value, lo: float, hi: float, default: float) -> float:
@@ -38,6 +43,9 @@ def _coerce(opt, value):
         return [str(v).strip() for v in value or [] if str(v).strip()]
     if opt.kind == "select" and opt.options and str(value) not in opt.options:
         return opt.default
+    if opt.kind == "color":
+        text = "" if value is None else str(value).strip()
+        return text if _COLOR.fullmatch(text) else opt.default
     return "" if value is None else str(value)
 
 

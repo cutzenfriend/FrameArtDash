@@ -16,6 +16,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
+from frameartdash.backgrounds import BackgroundError, Backgrounds, rotation_period
+
 STYLES = ("blur", "image", "gradient")
 ROTATIONS = ("off", "cycle", "daily")
 LAYOUTS = ("dashboard", "cards")
@@ -179,8 +181,8 @@ FIELDS: tuple[Field, ...] = (
         "off",
         kind="select",
         options=ROTATIONS,
-        help="With background = image and two or more uploaded images: cycle = next image every run, "
-        "daily = a new image each day. The selected image is used when there is only one.",
+        help="With background = image: change between the paintings that are in rotation. "
+        "cycle = every refresh, daily, or a number with m, h or d such as 4h.",
     ),
     Field("BG_GRADIENT", "Gradient colors", "Look", "#20242e,#0b0d12", help="Top,bottom"),
     Field("BLUR_RADIUS", "Blur radius", "Look", "60", kind="number", only="dashboard"),
@@ -399,24 +401,15 @@ class Settings:
         return self.data_dir / "backgrounds"
 
     def current_bg_image(self, now: datetime | None = None) -> str:
-        """The background image for this render: the selected one, or the next uploaded image
-        when BG_ROTATE is on. Stateless: the pick follows the clock (a day number or a run slot),
-        so a restart never repeats or skips more than one image."""
-        if self.style != "image" or self.bg_rotate == "off":
+        """The background image for this render: the selected one, or the painting whose
+        turn it is when BG_ROTATE is on."""
+        if self.style != "image":
             return self.bg_image
-        names = sorted(
-            p.name
-            for p in self.backgrounds_dir.glob("*.jpg")
-            if p.is_file() and not p.name.endswith(".thumb.jpg")
-        )
-        if len(names) < 2:
+        period = rotation_period(self.bg_rotate, self.interval_min)
+        if period is None:
             return self.bg_image
-        now = now or datetime.now().astimezone()
-        if self.bg_rotate == "daily":
-            slot = now.date().toordinal()
-        else:
-            slot = int(now.timestamp() // (max(self.interval_min, 1) * 60))
-        return str(self.backgrounds_dir / names[slot % len(names)])
+        name = Backgrounds(self.backgrounds_dir).pick(period, now or datetime.now().astimezone())
+        return str(self.backgrounds_dir / name) if name else self.bg_image
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> Settings:
@@ -445,8 +438,10 @@ class Settings:
         if style not in STYLES:
             raise ConfigError(f"STYLE must be one of {', '.join(STYLES)}, got {style!r}")
         rotate = _str(env, "BG_ROTATE").lower() or "off"
-        if rotate not in ROTATIONS:
-            raise ConfigError(f"BG_ROTATE must be one of {', '.join(ROTATIONS)}, got {rotate!r}")
+        try:
+            rotation_period(rotate, 1)
+        except BackgroundError as e:
+            raise ConfigError(f"BG_ROTATE: {e}") from None
         bg_image = _str(env, "BG_IMAGE")
         if bg_image and not os.path.isabs(bg_image):
             bg_image = str(data_dir / "backgrounds" / bg_image)
@@ -540,6 +535,32 @@ class Settings:
         )
 
 
+# Hidden secrets and the settings that decide where they are sent (the first one set wins).
+SECRET_DESTINATIONS = {"HA_TOKEN": ("HA_URL", "TARGET_URL"), "BASIC_AUTH": ("TARGET_URL",)}
+
+
+def _destination(values: dict[str, str], keys: tuple[str, ...]) -> tuple[str, str] | None:
+    for key in keys:
+        url = str(values.get(key) or "").strip()
+        if url:
+            parts = urlsplit(url)
+            return (parts.scheme.lower(), parts.netloc.lower()) if parts.netloc else None
+    return None
+
+
+def _check_secret_destinations(before: dict, after: dict, changes: dict) -> None:
+    """A stored secret is never sent to a new address: it has to be entered again.
+
+    Without this, anyone who can save settings could point the URL at their own server
+    and receive a token they are not allowed to read.
+    """
+    for secret, url_keys in SECRET_DESTINATIONS.items():
+        new = _destination(after, url_keys)
+        if after.get(secret) and new and new != _destination(before, url_keys) and not changes.get(secret):
+            label = FIELD_MAP[secret].label
+            raise ConfigError(f"The address changed, so enter the {label} again (or clear it)")
+
+
 class SettingsStore:
     """Reads and writes ``settings.json`` and merges it with the environment."""
 
@@ -571,6 +592,7 @@ class SettingsStore:
     def update(self, changes: dict[str, str | None]) -> Settings:
         """Apply UI changes. ``None`` resets a key to env/default. Validates before writing."""
         stored = self.stored()
+        before = self.merged(dict(stored))
         for key, value in changes.items():
             if key not in FIELD_MAP:
                 raise ConfigError(f"Unknown setting {key}")
@@ -578,6 +600,7 @@ class SettingsStore:
                 stored.pop(key, None)
             else:
                 stored[key] = str(value).strip()
+        _check_secret_destinations(before, self.merged(stored), changes)
         settings = Settings.from_env(self.merged(stored))
         self.data_dir.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
