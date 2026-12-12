@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import logging
+import os
 import signal
 import time
 from importlib import resources
@@ -47,6 +48,24 @@ def _spawn(coro) -> asyncio.Task:
     _background.add(task)
     task.add_done_callback(_background.discard)
     return task
+
+
+DEFAULT_REPO_URL = "https://github.com/konetzed/FrameArtDash"
+
+
+def source_url() -> str:
+    """Where this build's code lives: the exact commit when the image knows it, else the repo.
+
+    The image build sets FAD_REPO_URL and FAD_COMMIT; anything else falls back to the repo page.
+    Only http(s) URLs are returned, so the value is safe to use as a link target.
+    """
+    repo = (os.environ.get("FAD_REPO_URL") or DEFAULT_REPO_URL).rstrip("/")
+    if not repo.startswith(("https://", "http://")):
+        repo = DEFAULT_REPO_URL
+    commit = os.environ.get("FAD_COMMIT", "").strip()
+    if commit and all(c in "0123456789abcdef" for c in commit.lower()):
+        return f"{repo}/commit/{commit}"
+    return repo
 
 
 class LogBuffer(logging.Handler):
@@ -168,6 +187,7 @@ async def status(request: web.Request) -> web.Response:
     return web.json_response(
         {
             "version": __version__,
+            "source_url": source_url(),
             "configured": s.configured,
             "frame_host": s.frame_host,
             "target_url": s.target_url,
@@ -184,7 +204,7 @@ async def status(request: web.Request) -> web.Response:
             "dry_run": s.dry_run,
             "layout": s.layout,
             "pairing": request.app[WEBSTATE]["pairing"],
-            "api_key": request.app[AUTH].api_key,
+            "api_key_hint": request.app[AUTH].api_key_hint,
         }
     )
 
@@ -248,8 +268,18 @@ async def pair(request: web.Request) -> web.Response:
     return web.json_response(pairing, status=202)
 
 
+def _no_store(response: web.Response) -> web.Response:
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+async def get_api_key(request: web.Request) -> web.Response:
+    """The full key, only on request (the status poll runs every few seconds and shows a hint)."""
+    return _no_store(web.json_response({"api_key": request.app[AUTH].api_key}))
+
+
 async def rotate_api_key(request: web.Request) -> web.Response:
-    return web.json_response({"api_key": request.app[AUTH].rotate_api_key()})
+    return _no_store(web.json_response({"api_key": request.app[AUTH].rotate_api_key()}))
 
 
 async def logs(request: web.Request) -> web.Response:
@@ -382,8 +412,11 @@ async def canvas(request: web.Request) -> web.Response:
     try:
         html, _ = await cards_page.build(settings, _layouts(request).load(), inline=False, edit=True)
     except HAError as e:
+        # The detail goes to the log only; exception text never goes into HTML.
+        log.warning("Card editor could not load data from Home Assistant: %s", e)
         return web.Response(
-            text=f"<body style='background:#111;color:#d9826b;font:24px system-ui;padding:40px'>{e}</body>",
+            text="<body style='background:#111;color:#d9826b;font:24px system-ui;padding:40px'>"
+            "Could not load data from Home Assistant. See the log for the reason.</body>",
             content_type="text/html",
         )
     return web.Response(text=html, content_type="text/html", headers={"Cache-Control": "no-store"})
@@ -472,6 +505,7 @@ def build_app(service: Service, store: SettingsStore, auth: Auth, run_loop: bool
     r.add_get("/api/history/{name}", history_image)
     r.add_get("/api/tv", tv_info)
     r.add_post("/api/pair", pair)
+    r.add_get("/api/api-key", get_api_key)
     r.add_post("/api/api-key", rotate_api_key)
     r.add_get("/api/backgrounds", list_backgrounds)
     r.add_post("/api/backgrounds", upload_background)

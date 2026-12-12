@@ -512,14 +512,37 @@ def card_weather(card, o, data: CardData) -> str:
     if not st:
         return _missing(o.get("entity"))
     a, loc = attrs(st), data.locale
-    temp = to_float(a.get("temperature"))
-    unit = a.get("temperature_unit", "°")
+
+    def sensor(key: str, decimals: int) -> tuple[str, str] | None:
+        """(value, unit) of an optional override sensor. A configured sensor that has no number
+        shows a dash; it never falls back to the weather entity, which would mislabel the value."""
+        eid = o.get(key)
+        if not eid:
+            return None
+        sst = data.state(eid)
+        if not sst or to_float(sst.get("state")) is None:
+            return "–", ""
+        return value_parts(sst, data, {"decimals": decimals})
+
+    temp_override = sensor("temp_entity", 1)
+    if temp_override is not None:
+        temp_text, unit = temp_override
+    else:
+        temp = to_float(a.get("temperature"))
+        temp_text = loc.number(temp, 1) if temp is not None else "–"
+        unit = a.get("temperature_unit", "°")
     details = ""
     if o.get("show_details", True):
         bits = []
-        if a.get("humidity") is not None:
+        humidity = sensor("humidity_entity", 0)
+        if humidity is not None:
+            bits.append(f"{icon('water-percent')}{escape(humidity[0])} {escape(humidity[1] or '%')}")
+        elif a.get("humidity") is not None:
             bits.append(f"{icon('water-percent')}{loc.number(float(a['humidity']), 0)} %")
-        if a.get("wind_speed") is not None:
+        wind = sensor("wind_entity", 0)
+        if wind is not None:
+            bits.append(f"{icon('weather-windy')}{escape(wind[0])} {escape(wind[1])}")
+        elif a.get("wind_speed") is not None:
             bits.append(
                 f"{icon('weather-windy')}{loc.number(float(a['wind_speed']), 0)} {escape(a.get('wind_speed_unit', ''))}"
             )
@@ -527,7 +550,7 @@ def card_weather(card, o, data: CardData) -> str:
     name = o.get("name") or ""
     current = (
         f'<div class="w-now">{icon(WEATHER_ICONS.get(st["state"], "weather-partly-cloudy"), "w-icon")}'
-        f'<div><div class="hero">{loc.number(temp, 1) if temp is not None else "–"}<span class="unit">{escape(unit)}</span></div>'
+        f'<div><div class="hero">{escape(temp_text)}<span class="unit">{escape(unit)}</span></div>'
         f'<div class="sub">{escape(loc.weather(st["state"]))}{" · " + escape(name) if name else ""}</div></div>{details}</div>'
     )
     days = []

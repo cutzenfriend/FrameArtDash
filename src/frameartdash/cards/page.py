@@ -13,8 +13,9 @@ from frameartdash.ha import HAClient, resolve
 
 
 def background_css(settings: Settings, inline: bool) -> str:
-    if settings.style == "image" and settings.bg_image:
-        path = Path(settings.bg_image)
+    image = settings.current_bg_image()
+    if settings.style == "image" and image:
+        path = Path(image)
         if not inline and path.parent == settings.backgrounds_dir:
             return f"url('/api/backgrounds/{path.name}')"
         try:

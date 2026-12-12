@@ -63,7 +63,7 @@ def to_jpeg(image: Image.Image, quality: int) -> bytes:
 def _background(dashboard: Image.Image, settings: Settings) -> Image.Image:
     size = settings.output_size
     if settings.style == "image":
-        with Image.open(settings.bg_image) as bg:
+        with Image.open(settings.current_bg_image()) as bg:
             return ImageOps.fit(bg.convert("RGB"), size, Image.Resampling.LANCZOS)
     if settings.style == "gradient":
         return _gradient(size, *settings.bg_gradient)

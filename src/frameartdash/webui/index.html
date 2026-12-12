@@ -27,6 +27,8 @@
   header .wrap { display:flex; align-items:center; gap:16px; padding-top:14px; padding-bottom:14px; }
   .brand { display:flex; align-items:center; gap:10px; font:500 20px var(--serif); letter-spacing:.01em; }
   .brand svg { width:26px; height:26px; }
+  .brand small a { color:inherit; text-decoration:none; }
+  .brand small a:hover { color:var(--accent, #c9a96e); text-decoration:underline; }
   .brand small { font:11px var(--sans); color:var(--muted); letter-spacing:.14em; text-transform:uppercase; margin-left:4px; }
   .spacer { flex:1; }
   .pill { display:inline-flex; align-items:center; gap:8px; padding:5px 12px; border:1px solid var(--line2); border-radius:999px; font-size:13px; color:var(--muted); white-space:nowrap; }
@@ -141,7 +143,7 @@
   <div class="wrap">
     <div class="brand">
       <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2" y="5" width="28" height="22" rx="2" fill="#0f1216" stroke="#c9a96e" stroke-width="2"/><rect x="7" y="10" width="18" height="12" fill="#c9a96e" opacity=".85"/></svg>
-      FrameArtDash<small id="version"></small>
+      FrameArtDash<small><a id="version" target="_blank" rel="noopener noreferrer"></a></small>
     </div>
     <div class="spacer"></div>
     <span class="pill test" id="testPill">Test mode · TV not contacted</span>
@@ -215,7 +217,7 @@
     <div class="box">
       <h3>Refresh from an automation</h3>
       <p>Lets Home Assistant push a fresh image right away, e.g. when someone enters the room. Add this to <code>configuration.yaml</code> and call <code>rest_command.frameartdash_refresh</code>.</p>
-      <div class="key"><code id="apiKey">…</code><button class="btn small" id="copyKey">Copy</button><button class="btn small danger" id="rotateKey">New key</button></div>
+      <div class="key"><code id="apiKey">…</code><button class="btn small" id="copyKey">Copy snippet</button><button class="btn small danger" id="rotateKey">New key</button></div>
       <pre id="restSnippet" style="margin-top:14px"></pre>
     </div>
   </section>
@@ -253,6 +255,7 @@ $("zoom").addEventListener("click", () => $("zoom").close());
 async function loadStatus() {
   try { status = await api("/api/status"); } catch { return; }
   $("version").textContent = "v" + status.version;
+  if (status.source_url) $("version").href = status.source_url;
   $("setupBanner").classList.toggle("show", !status.configured || !status.frame_host);
 
   $("loopDot").className = "dot " + (status.busy ? "busy" : dotClass(status.last_result?.status));
@@ -291,14 +294,17 @@ async function loadStatus() {
     $("pairMsg").className = "msg " + (p.state === "error" ? "bad" : (p.state === "paired" || (status.paired && p.state === "idle")) ? "ok" : "");
     $("pairBtn").disabled = p.state === "waiting";
   }
-  $("apiKey").textContent = status.api_key;
-  $("restSnippet").textContent =
-`rest_command:
+  $("apiKey").textContent = status.api_key_hint;
+  $("restSnippet").textContent = restSnippet("<your API key>");
+}
+
+function restSnippet(key) {
+  return `rest_command:
   frameartdash_refresh:
     url: ${location.origin}/refresh
     method: POST
     headers:
-      Authorization: "Bearer ${status.api_key}"`;
+      Authorization: "Bearer ${key}"`;
 }
 
 async function loadLogs() {
@@ -380,7 +386,29 @@ $("tvBtn").onclick = async () => {
   } catch (e) { alert(e.message); }
   btn.disabled = false; btn.textContent = "Check TV";
 };
-$("copyKey").onclick = () => navigator.clipboard?.writeText($("restSnippet").textContent);
+// The key is fetched only when copying, so it is never rendered on the page or in the status poll.
+// navigator.clipboard only exists on https and localhost; the UI is usually plain http on a LAN.
+async function copyText(text) {
+  if (navigator.clipboard?.writeText) {
+    try { await navigator.clipboard.writeText(text); return true; } catch { /* fall through */ }
+  }
+  const ta = document.createElement("textarea");
+  ta.value = text; ta.style.cssText = "position:fixed;opacity:0";
+  document.body.appendChild(ta); ta.select();
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch { /* ignore */ }
+  ta.remove();
+  return ok;
+}
+$("copyKey").onclick = async () => {
+  const { api_key } = await api("/api/api-key");
+  const snippet = restSnippet(api_key);
+  const ok = await copyText(snippet);
+  const btn = $("copyKey");
+  if (!ok) $("restSnippet").textContent = snippet; // let the user select it by hand; the next poll hides it again
+  btn.textContent = ok ? "Copied" : "Copy failed – select the snippet below";
+  setTimeout(() => (btn.textContent = "Copy snippet"), ok ? 1500 : 6000);
+};
 $("rotateKey").onclick = async () => {
   if (!confirm("Create a new API key? The old one stops working.")) return;
   await api("/api/api-key", { method: "POST" }); loadStatus();

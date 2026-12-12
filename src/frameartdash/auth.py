@@ -39,14 +39,19 @@ class Auth:
             self.password = _read_or_create(
                 data_dir / "admin-password.txt", lambda: secrets.token_urlsafe(12)
             )
+            # Never log the value: the log is also shown in the web UI and kept by Docker.
             log.warning(
-                "ADMIN_PASSWORD is not set. Generated web UI password: %s (stored in %s)",
-                self.password,
+                "ADMIN_PASSWORD is not set. A web UI password was generated, read it from %s",
                 data_dir / "admin-password.txt",
             )
         self._secret = _read_or_create(data_dir / ".session-secret", lambda: secrets.token_hex(32)).encode()
         self._api_key_file = data_dir / "api-key.txt"
         self.api_key = _read_or_create(self._api_key_file, lambda: secrets.token_urlsafe(24))
+
+    @property
+    def api_key_hint(self) -> str:
+        """What the status page may show: enough to tell keys apart, not enough to use one."""
+        return "•" * 8 + self.api_key[-4:]
 
     def check_password(self, password: str) -> bool:
         return hmac.compare_digest(password.encode(), self.password.encode())

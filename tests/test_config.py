@@ -91,3 +91,58 @@ def test_active_hours_wrapping_and_minutes():
     assert in_window(window, time(2, 0))
     assert not in_window(window, time(12, 0))
     assert in_window(parse_active_hours("06-24"), time(23, 59))
+
+
+def _bg_settings(tmp_path, names, **env):
+    from PIL import Image
+
+    bgs = tmp_path / "backgrounds"
+    bgs.mkdir()
+    for name in names:
+        Image.new("RGB", (4, 4), (10, 20, 30)).save(bgs / name, "JPEG")
+        Image.new("RGB", (2, 2)).save(bgs / name.replace(".jpg", ".thumb.jpg"), "JPEG")
+    return Settings.from_env(
+        {**BASE, "DATA_DIR": str(tmp_path), "STYLE": "image", "BG_IMAGE": names[0], **env}
+    )
+
+
+def test_bg_rotate_validates():
+    with pytest.raises(ConfigError, match="BG_ROTATE"):
+        Settings.from_env({**BASE, "BG_ROTATE": "sometimes"})
+    assert Settings.from_env(BASE).bg_rotate == "off"
+
+
+def test_bg_rotate_off_keeps_the_selected_image(tmp_path):
+    s = _bg_settings(tmp_path, ["a.jpg", "b.jpg", "c.jpg"], BG_ROTATE="off")
+    assert s.current_bg_image() == str(tmp_path / "backgrounds" / "a.jpg")
+
+
+def test_bg_rotate_daily_changes_per_day_and_visits_every_image(tmp_path):
+    from datetime import datetime, timedelta
+
+    s = _bg_settings(tmp_path, ["a.jpg", "b.jpg", "c.jpg"], BG_ROTATE="daily")
+    day = datetime(2026, 12, 12, 9, 0)
+    picks = [s.current_bg_image(day + timedelta(days=i)) for i in range(3)]
+    assert len(set(picks)) == 3  # no repeats within one lap
+    assert s.current_bg_image(day) == s.current_bg_image(day.replace(hour=22))  # stable all day
+    assert all(".thumb." not in p for p in picks)
+
+
+def test_bg_rotate_cycle_advances_every_interval(tmp_path):
+    from datetime import datetime, timedelta
+
+    s = _bg_settings(tmp_path, ["a.jpg", "b.jpg"], BG_ROTATE="cycle", INTERVAL_MIN="10")
+    t = datetime(2026, 12, 12, 9, 0, 30)
+    now = s.current_bg_image(t)
+    assert s.current_bg_image(t + timedelta(minutes=2)) == now  # same run slot
+    nxt = s.current_bg_image(t + timedelta(minutes=10))
+    assert nxt != now
+    assert s.current_bg_image(t + timedelta(minutes=20)) == now  # two images: alternates
+
+
+def test_bg_rotate_with_one_image_or_other_style_is_a_noop(tmp_path):
+    (tmp_path / "one").mkdir()
+    one = _bg_settings(tmp_path / "one", ["a.jpg"], BG_ROTATE="daily")
+    assert one.current_bg_image() == str(tmp_path / "one" / "backgrounds" / "a.jpg")
+    blur = Settings.from_env({**BASE, "BG_ROTATE": "daily"})
+    assert blur.current_bg_image() == ""

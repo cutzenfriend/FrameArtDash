@@ -161,3 +161,128 @@ def test_person_ids_all_exclude_and_only_home():
         "person.nodevice",
         "person.sam",
     ]
+
+
+async def test_token_only_goes_to_the_ha_origin():
+    """Pictures hosted elsewhere must be fetched without the Home Assistant token."""
+    from aiohttp import web
+
+    seen: dict[str, list] = {"ha": [], "other": []}
+    jpeg = await _tiny_jpeg()
+
+    async def other_img(request):
+        seen["other"].append(request.headers.get("Authorization"))
+        return web.Response(body=jpeg, content_type="image/jpeg")
+
+    async def ha_img(request):
+        seen["ha"].append(request.headers.get("Authorization"))
+        return web.Response(body=jpeg, content_type="image/jpeg")
+
+    other_app = web.Application()
+    other_app.router.add_get("/pic.jpg", other_img)
+    async with TestServer(other_app) as other:
+        other_url = str(other.make_url("/pic.jpg"))
+
+        async def ha_redirect(request):
+            seen["ha"].append(request.headers.get("Authorization"))
+            raise web.HTTPFound(other_url)
+
+        ha_app = web.Application()
+        ha_app.router.add_get("/api/camera_proxy/cam", ha_img)
+        ha_app.router.add_get("/api/redirect", ha_redirect)
+        async with TestServer(ha_app) as ha_server:
+            base = str(ha_server.make_url("")).rstrip("/")
+            async with HAClient(base, TOKEN) as ha:
+                # same origin: token is sent
+                assert (await ha.image("/api/camera_proxy/cam")).startswith("data:image/jpeg")
+                assert seen["ha"][-1] == f"Bearer {TOKEN}"
+                # absolute URL on another origin: no token
+                assert (await ha.image(other_url)).startswith("data:image/jpeg")
+                assert seen["other"][-1] is None
+                # HA origin redirecting to another origin: token must not follow
+                assert (await ha.image("/api/redirect")).startswith("data:image/jpeg")
+                assert seen["ha"][-1] == f"Bearer {TOKEN}"
+                assert seen["other"][-1] is None
+                # same host, different port is a different origin
+                assert ha._auth_for(other_url) == {}
+                # non-http schemes are never fetched
+                assert await ha.image("file:///etc/passwd") is None
+                assert await ha.image("ftp://example.com/x.jpg") is None
+    assert TOKEN not in [h for hs in seen.values() for h in hs if h]
+
+
+async def _tiny_jpeg() -> bytes:
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (2, 2), (200, 30, 30)).save(buf, "JPEG")
+    return buf.getvalue()
+
+
+def _weather_html(options, extra_states=None):
+    from frameartdash.cards.data import CardData
+    from frameartdash.cards.html import card_weather
+
+    states = {
+        "weather.home": {
+            "entity_id": "weather.home",
+            "state": "partlycloudy",
+            "attributes": {
+                "temperature": 46.0,
+                "temperature_unit": "°F",
+                "humidity": 73,
+                "wind_speed": 10.0,
+                "wind_speed_unit": "mph",
+            },
+        },
+        **(extra_states or {}),
+    }
+    data = CardData(now=NOW, locale=Locale("en"), states=states)
+    return card_weather({}, {"entity": "weather.home", "forecast_days": 0, **options}, data)
+
+
+def _sensor(eid, state, unit):
+    return {eid: {"entity_id": eid, "state": state, "attributes": {"unit_of_measurement": unit}}}
+
+
+def test_weather_card_defaults_to_the_weather_entity():
+    html = _weather_html({})
+    assert "46.0" in html and "73 %" in html and "10 mph" in html
+
+
+def test_weather_card_uses_override_sensors_with_their_own_units():
+    states = {
+        **_sensor("sensor.station_temp", "31.604", "°F"),
+        **_sensor("sensor.station_humidity", "91.39", "%"),
+        **_sensor("sensor.station_wind", "3.1", "mph"),
+    }
+    html = _weather_html(
+        {
+            "temp_entity": "sensor.station_temp",
+            "humidity_entity": "sensor.station_humidity",
+            "wind_entity": "sensor.station_wind",
+        },
+        states,
+    )
+    assert "31.6" in html and "46.0" not in html
+    assert "91 %" in html and "73" not in html
+    assert "3 mph" in html and "10 mph" not in html
+    assert "Partly cloudy" in html  # condition still comes from the weather entity
+
+
+def test_weather_card_override_without_a_number_shows_a_dash_not_the_forecast_value():
+    html = _weather_html(
+        {"temp_entity": "sensor.station_temp"}, _sensor("sensor.station_temp", "unavailable", "°F")
+    )
+    assert "46.0" not in html
+    assert "–" in html
+    missing = _weather_html({"temp_entity": "sensor.not_there"})
+    assert "46.0" not in missing
+
+
+def test_weather_card_overrides_are_independent():
+    html = _weather_html({"temp_entity": "sensor.station_temp"}, _sensor("sensor.station_temp", "20", "°C"))
+    assert "20.0" in html and "°C" in html
+    assert "73 %" in html and "10 mph" in html  # humidity and wind untouched

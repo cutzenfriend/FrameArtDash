@@ -3,6 +3,11 @@ FROM python:3.12-slim-bookworm AS build
 WORKDIR /src
 COPY pyproject.toml README.md LICENSE ./
 COPY src ./src
+# CI stamps non-release builds (e.g. 0.4.1-dev.12+39450e7) so the web UI shows what is running.
+ARG APP_VERSION=""
+RUN if [ -n "$APP_VERSION" ]; then \
+      sed -i "s/^__version__ = .*/__version__ = \"${APP_VERSION}\"/" src/frameartdash/__init__.py; \
+    fi
 RUN pip wheel --no-cache-dir --no-deps --wheel-dir /wheels .
 
 # --- runtime: Python + Chromium headless shell only -------------------------
@@ -32,6 +37,12 @@ RUN apt-get update \
  && if [ -n "$missing" ]; then echo "Missing libraries:"; echo "$missing"; exit 1; fi \
  && rm -rf /wheels /var/lib/apt/lists/* /var/cache/apt/* /root/.cache /tmp/* \
  && fad --version
+
+# Set by CI; the web UI links its version label to the commit these point at.
+ARG REPO_URL=""
+ARG COMMIT=""
+ENV FAD_REPO_URL=$REPO_URL \
+    FAD_COMMIT=$COMMIT
 
 VOLUME /data
 EXPOSE 8080

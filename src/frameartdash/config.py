@@ -11,12 +11,13 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass, field
-from datetime import time
+from datetime import datetime, time
 from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 STYLES = ("blur", "image", "gradient")
+ROTATIONS = ("off", "cycle", "daily")
 LAYOUTS = ("dashboard", "cards")
 
 
@@ -171,6 +172,16 @@ FIELDS: tuple[Field, ...] = (
     # Look
     Field("STYLE", "Background", "Look", "blur", kind="select", options=STYLES),
     Field("BG_IMAGE", "Background image", "Look", kind="background", help="Used with background = image"),
+    Field(
+        "BG_ROTATE",
+        "Rotate backgrounds",
+        "Look",
+        "off",
+        kind="select",
+        options=ROTATIONS,
+        help="With background = image and two or more uploaded images: cycle = next image every run, "
+        "daily = a new image each day. The selected image is used when there is only one.",
+    ),
     Field("BG_GRADIENT", "Gradient colors", "Look", "#20242e,#0b0d12", help="Top,bottom"),
     Field("BLUR_RADIUS", "Blur radius", "Look", "60", kind="number", only="dashboard"),
     Field(
@@ -321,6 +332,7 @@ class Settings:
     output_size: tuple[int, int] = (3840, 2160)
     style: str = "blur"
     bg_image: str = ""
+    bg_rotate: str = "off"
     bg_gradient: tuple[str, str] = ("#20242e", "#0b0d12")
     blur_radius: int = 60
     blur_brightness: float = 0.45
@@ -386,6 +398,26 @@ class Settings:
     def backgrounds_dir(self) -> Path:
         return self.data_dir / "backgrounds"
 
+    def current_bg_image(self, now: datetime | None = None) -> str:
+        """The background image for this render: the selected one, or the next uploaded image
+        when BG_ROTATE is on. Stateless: the pick follows the clock (a day number or a run slot),
+        so a restart never repeats or skips more than one image."""
+        if self.style != "image" or self.bg_rotate == "off":
+            return self.bg_image
+        names = sorted(
+            p.name
+            for p in self.backgrounds_dir.glob("*.jpg")
+            if p.is_file() and not p.name.endswith(".thumb.jpg")
+        )
+        if len(names) < 2:
+            return self.bg_image
+        now = now or datetime.now().astimezone()
+        if self.bg_rotate == "daily":
+            slot = now.date().toordinal()
+        else:
+            slot = int(now.timestamp() // (max(self.interval_min, 1) * 60))
+        return str(self.backgrounds_dir / names[slot % len(names)])
+
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> Settings:
         """Build settings from a flat key/value mapping (environment or merged settings)."""
@@ -412,6 +444,9 @@ class Settings:
         style = _str(env, "STYLE").lower() or "blur"
         if style not in STYLES:
             raise ConfigError(f"STYLE must be one of {', '.join(STYLES)}, got {style!r}")
+        rotate = _str(env, "BG_ROTATE").lower() or "off"
+        if rotate not in ROTATIONS:
+            raise ConfigError(f"BG_ROTATE must be one of {', '.join(ROTATIONS)}, got {rotate!r}")
         bg_image = _str(env, "BG_IMAGE")
         if bg_image and not os.path.isabs(bg_image):
             bg_image = str(data_dir / "backgrounds" / bg_image)
@@ -479,6 +514,7 @@ class Settings:
             output_size=parse_size(_str(env, "OUTPUT_SIZE"), "OUTPUT_SIZE"),
             style=style,
             bg_image=bg_image,
+            bg_rotate=rotate,
             bg_gradient=(gradient[0], gradient[1]),
             blur_radius=_int(env, "BLUR_RADIUS", minimum=0),
             blur_brightness=_float(env, "BLUR_BRIGHTNESS"),

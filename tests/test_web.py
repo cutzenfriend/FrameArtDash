@@ -154,3 +154,83 @@ async def test_card_editor_endpoints(client):
     assert canvas.status == 200 and "Home Assistant" in await canvas.text()
     assert (await client.get("/static/mdi.json")).status == 200
     assert (await client.get("/static/../settings.json")).status == 404
+
+
+async def test_status_shows_only_a_key_hint(client):
+    await login(client)
+    status = await (await client.get("/api/status")).json()
+    key = client.auth.api_key
+    assert "api_key" not in status
+    assert status["api_key_hint"].endswith(key[-4:])
+    assert key not in json.dumps(status)
+    assert key[:-4] not in status["api_key_hint"]
+
+
+async def test_full_key_needs_login_and_is_not_cached(client):
+    assert (await client.get("/api/api-key")).status == 401
+    await login(client)
+    resp = await client.get("/api/api-key")
+    assert resp.status == 200
+    assert resp.headers["Cache-Control"] == "no-store"
+    assert (await resp.json())["api_key"] == client.auth.api_key
+    # rotating returns the new key, also uncached, and the old one stops working
+    old = client.auth.api_key
+    rotated = await client.post("/api/api-key")
+    assert rotated.headers["Cache-Control"] == "no-store"
+    new = (await rotated.json())["api_key"]
+    assert new != old and client.auth.check_api_key(new) and not client.auth.check_api_key(old)
+
+
+def test_source_url_prefers_the_commit_and_ignores_bad_input(monkeypatch):
+    from frameartdash.web import DEFAULT_REPO_URL, source_url
+
+    for var in ("FAD_REPO_URL", "FAD_COMMIT"):
+        monkeypatch.delenv(var, raising=False)
+    assert source_url() == DEFAULT_REPO_URL
+
+    monkeypatch.setenv("FAD_REPO_URL", "https://github.com/someone/FrameArtDash/")
+    assert source_url() == "https://github.com/someone/FrameArtDash"
+    monkeypatch.setenv("FAD_COMMIT", "39450e7ab")
+    assert source_url() == "https://github.com/someone/FrameArtDash/commit/39450e7ab"
+
+    # not hex: ignored, never put into a link
+    monkeypatch.setenv("FAD_COMMIT", "main; <script>")
+    assert source_url() == "https://github.com/someone/FrameArtDash"
+    # not http(s): falls back to the default repo
+    monkeypatch.setenv("FAD_REPO_URL", "javascript:alert(1)")
+    monkeypatch.setenv("FAD_COMMIT", "")
+    assert source_url() == DEFAULT_REPO_URL
+
+
+async def test_status_carries_the_source_url(client, monkeypatch):
+    monkeypatch.setenv("FAD_REPO_URL", "https://github.com/konetzed/FrameArtDash")
+    monkeypatch.setenv("FAD_COMMIT", "e8ebf4e")
+    await login(client)
+    status = await (await client.get("/api/status")).json()
+    assert status["source_url"] == "https://github.com/konetzed/FrameArtDash/commit/e8ebf4e"
+
+
+def test_generated_password_is_never_logged(tmp_path, caplog):
+    import logging
+
+    with caplog.at_level(logging.DEBUG):
+        auth = Auth(tmp_path, None)
+    assert auth.password not in caplog.text
+    assert str(tmp_path / "admin-password.txt") in caplog.text  # tells the user where to look
+    assert (tmp_path / "admin-password.txt").read_text().strip() == auth.password
+
+
+async def test_card_editor_error_page_does_not_echo_the_exception(client, monkeypatch):
+    from frameartdash import web as web_mod
+    from frameartdash.ha import HAError
+
+    async def boom(*args, **kwargs):
+        raise HAError("Home Assistant not reachable: <script>alert(1)</script> http://10.1.2.3:8123")
+
+    monkeypatch.setattr(web_mod.cards_page, "build", boom)
+    await login(client)
+    await client.put("/api/settings", json={"values": {"HA_URL": "http://ha.local:8123", "HA_TOKEN": "t"}})
+    resp = await client.get("/canvas.html")
+    body = await resp.text()
+    assert resp.status == 200 and "Could not load data from Home Assistant" in body
+    assert "<script>" not in body and "10.1.2.3" not in body

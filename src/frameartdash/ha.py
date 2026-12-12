@@ -8,7 +8,7 @@ import os
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import aiohttp
 
@@ -29,19 +29,39 @@ class HAClient:
         self._session: aiohttp.ClientSession | None = None
 
     async def __aenter__(self) -> HAClient:
-        self._session = aiohttp.ClientSession(
-            headers={"Authorization": f"Bearer {self.token}"}, timeout=self.timeout
-        )
+        # No default Authorization header: the token must only ever go to the HA origin
+        # (see _auth_for). aiohttp also drops it when a redirect leaves that origin.
+        self._session = aiohttp.ClientSession(timeout=self.timeout)
         return self
 
     async def __aexit__(self, *exc) -> None:
         if self._session:
             await self._session.close()
 
+    @staticmethod
+    def _origin(url: str) -> tuple[str, str, int] | None:
+        try:
+            parts = urlsplit(url)
+            port = parts.port
+        except ValueError:
+            return None
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            return None
+        return parts.scheme, parts.hostname.lower(), port or (443 if parts.scheme == "https" else 80)
+
+    def _auth_for(self, url: str) -> dict[str, str]:
+        """The Authorization header, but only for URLs on the Home Assistant origin."""
+        origin = self._origin(url)
+        if origin is not None and origin == self._origin(self.base):
+            return {"Authorization": f"Bearer {self.token}"}
+        return {}
+
     async def _get(self, path: str, **params):
         assert self._session
         try:
-            async with self._session.get(self.base + path, params=params or None) as resp:
+            async with self._session.get(
+                self.base + path, params=params or None, headers=self._auth_for(self.base)
+            ) as resp:
                 if resp.status == 401:
                     raise HAError("Home Assistant rejected the token (401)")
                 if resp.status >= 400:
@@ -89,7 +109,7 @@ class HAClient:
         assert self._session
         url = f"{self.base}/api/services/{domain}/{service}?return_response"
         try:
-            async with self._session.post(url, json=data) as resp:
+            async with self._session.post(url, json=data, headers=self._auth_for(url)) as resp:
                 if resp.status >= 400:
                     raise HAError(f"{domain}.{service} failed with HTTP {resp.status}")
                 body = await resp.json()
@@ -103,9 +123,20 @@ class HAClient:
     async def image(self, path: str) -> str | None:
         """Fetch an image (entity_picture, camera proxy) as a data URI."""
         assert self._session
-        url = path if path.startswith("http") else self.base + path
+        if path.startswith(("http://", "https://")):
+            url = path
+        elif path.startswith("/"):
+            url = self.base + path
+        else:
+            log.debug("Image %s skipped: not an http(s) URL or an HA path", path)
+            return None
+        if self._origin(url) is None:
+            log.debug("Image %s skipped: not an http(s) URL", path)
+            return None
         try:
-            async with self._session.get(url) as resp:
+            # The token is attached only when the URL is on the HA origin; pictures hosted
+            # elsewhere (album art, cloud cameras) are fetched anonymously.
+            async with self._session.get(url, headers=self._auth_for(url)) as resp:
                 if resp.status >= 400:
                     return None
                 ctype = resp.headers.get("Content-Type", "image/jpeg").split(";")[0]
