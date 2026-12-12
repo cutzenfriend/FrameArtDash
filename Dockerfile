@@ -3,6 +3,11 @@ FROM python:3.12-slim-bookworm AS build
 WORKDIR /src
 COPY pyproject.toml README.md LICENSE ./
 COPY src ./src
+# CI stamps non-release builds (e.g. 0.4.1-dev.12+39450e7) so the web UI shows what is running.
+ARG APP_VERSION=""
+RUN if [ -n "$APP_VERSION" ]; then \
+      sed -i "s/^__version__ = .*/__version__ = \"${APP_VERSION}\"/" src/frameartdash/__init__.py; \
+    fi
 RUN pip wheel --no-cache-dir --no-deps --wheel-dir /wheels .
 
 # --- runtime: Python + Chromium headless shell only -------------------------

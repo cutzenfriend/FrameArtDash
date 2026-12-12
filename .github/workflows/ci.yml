@@ -39,7 +39,13 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: ver
-        run: echo "version=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' src/frameartdash/__init__.py)" >> "$GITHUB_OUTPUT"
+        run: |
+          v=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' src/frameartdash/__init__.py)
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          # Branch builds other than main get a visible dev version baked into the image.
+          if [ "$GITHUB_REF_TYPE" = branch ] && [ "$GITHUB_REF_NAME" != main ]; then
+            echo "app_version=${v}-dev.${GITHUB_RUN_NUMBER}+${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          fi
       - id: meta
         uses: docker/metadata-action@v6
         with:
@@ -64,6 +70,8 @@ jobs:
           # arm64 goes through QEMU and is slow; only release tags need it.
           platforms: ${{ startsWith(github.ref, 'refs/tags/v') && 'linux/amd64,linux/arm64' || 'linux/amd64' }}
           push: ${{ github.event_name != 'pull_request' }}
+          build-args: |
+            APP_VERSION=${{ steps.ver.outputs.app_version }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
