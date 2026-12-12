@@ -161,3 +161,61 @@ def test_person_ids_all_exclude_and_only_home():
         "person.nodevice",
         "person.sam",
     ]
+
+
+async def test_token_only_goes_to_the_ha_origin():
+    """Pictures hosted elsewhere must be fetched without the Home Assistant token."""
+    from aiohttp import web
+
+    seen: dict[str, list] = {"ha": [], "other": []}
+    jpeg = (await _tiny_jpeg())
+
+    async def other_img(request):
+        seen["other"].append(request.headers.get("Authorization"))
+        return web.Response(body=jpeg, content_type="image/jpeg")
+
+    async def ha_img(request):
+        seen["ha"].append(request.headers.get("Authorization"))
+        return web.Response(body=jpeg, content_type="image/jpeg")
+
+    other_app = web.Application()
+    other_app.router.add_get("/pic.jpg", other_img)
+    async with TestServer(other_app) as other:
+        other_url = str(other.make_url("/pic.jpg"))
+
+        async def ha_redirect(request):
+            seen["ha"].append(request.headers.get("Authorization"))
+            raise web.HTTPFound(other_url)
+
+        ha_app = web.Application()
+        ha_app.router.add_get("/api/camera_proxy/cam", ha_img)
+        ha_app.router.add_get("/api/redirect", ha_redirect)
+        async with TestServer(ha_app) as ha_server:
+            base = str(ha_server.make_url("")).rstrip("/")
+            async with HAClient(base, TOKEN) as ha:
+                # same origin: token is sent
+                assert (await ha.image("/api/camera_proxy/cam")).startswith("data:image/jpeg")
+                assert seen["ha"][-1] == f"Bearer {TOKEN}"
+                # absolute URL on another origin: no token
+                assert (await ha.image(other_url)).startswith("data:image/jpeg")
+                assert seen["other"][-1] is None
+                # HA origin redirecting to another origin: token must not follow
+                assert (await ha.image("/api/redirect")).startswith("data:image/jpeg")
+                assert seen["ha"][-1] == f"Bearer {TOKEN}"
+                assert seen["other"][-1] is None
+                # same host, different port is a different origin
+                assert ha._auth_for(other_url) == {}
+                # non-http schemes are never fetched
+                assert await ha.image("file:///etc/passwd") is None
+                assert await ha.image("ftp://example.com/x.jpg") is None
+    assert TOKEN not in [h for hs in seen.values() for h in hs if h]
+
+
+async def _tiny_jpeg() -> bytes:
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (2, 2), (200, 30, 30)).save(buf, "JPEG")
+    return buf.getvalue()
