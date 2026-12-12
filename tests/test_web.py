@@ -208,3 +208,29 @@ async def test_status_carries_the_source_url(client, monkeypatch):
     await login(client)
     status = await (await client.get("/api/status")).json()
     assert status["source_url"] == "https://github.com/konetzed/FrameArtDash/commit/e8ebf4e"
+
+
+def test_generated_password_is_never_logged(tmp_path, caplog):
+    import logging
+
+    with caplog.at_level(logging.DEBUG):
+        auth = Auth(tmp_path, None)
+    assert auth.password not in caplog.text
+    assert str(tmp_path / "admin-password.txt") in caplog.text  # tells the user where to look
+    assert (tmp_path / "admin-password.txt").read_text().strip() == auth.password
+
+
+async def test_card_editor_error_page_does_not_echo_the_exception(client, monkeypatch):
+    from frameartdash import web as web_mod
+    from frameartdash.ha import HAError
+
+    async def boom(*args, **kwargs):
+        raise HAError("Home Assistant not reachable: <script>alert(1)</script> http://10.1.2.3:8123")
+
+    monkeypatch.setattr(web_mod.cards_page, "build", boom)
+    await login(client)
+    await client.put("/api/settings", json={"values": {"HA_URL": "http://ha.local:8123", "HA_TOKEN": "t"}})
+    resp = await client.get("/canvas.html")
+    body = await resp.text()
+    assert resp.status == 200 and "Could not load data from Home Assistant" in body
+    assert "<script>" not in body and "10.1.2.3" not in body

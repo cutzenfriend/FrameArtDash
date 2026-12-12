@@ -103,7 +103,7 @@ Open `http://<docker-host>:8080` and sign in with `ADMIN_PASSWORD`.
 3. **Look:** choose the background (blur, image or gradient). Upload your own background images by drag and drop.
 4. Click **Push to the Frame now**. After that, a new image is pushed every interval, but only if the dashboard has changed.
 
-If `ADMIN_PASSWORD` is not set, a random password is generated on first start. It is printed in the container log and stored in `/data/admin-password.txt`.
+If `ADMIN_PASSWORD` is not set, a random password is generated on first start and stored in `/data/admin-password.txt` (readable only by the app user). It is not written to the log.
 
 ## Two ways to fill the Frame
 

@@ -412,8 +412,11 @@ async def canvas(request: web.Request) -> web.Response:
     try:
         html, _ = await cards_page.build(settings, _layouts(request).load(), inline=False, edit=True)
     except HAError as e:
+        # The detail goes to the log only; exception text never goes into HTML.
+        log.warning("Card editor could not load data from Home Assistant: %s", e)
         return web.Response(
-            text=f"<body style='background:#111;color:#d9826b;font:24px system-ui;padding:40px'>{e}</body>",
+            text="<body style='background:#111;color:#d9826b;font:24px system-ui;padding:40px'>"
+            "Could not load data from Home Assistant. See the log for the reason.</body>",
             content_type="text/html",
         )
     return web.Response(text=html, content_type="text/html", headers={"Cache-Control": "no-store"})
