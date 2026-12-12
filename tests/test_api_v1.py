@@ -210,6 +210,10 @@ async def test_rotation_and_show_now(client):
     rotation = await resp.json()
     assert rotation["enabled"] and (rotation["every"], rotation["unit"]) == (4, "h")
     assert client.store.load().style == "image"
+    # What is stored must still be readable by 0.5.0, which only knows off, cycle and daily.
+    assert client.store.stored()["BG_ROTATE"] == "cycle"
+    assert client.store.stored()["BG_ROTATE_EVERY"] == "4h"
+    assert client.store.load().bg_rotate == "4h"
 
     await client.patch(f"/api/v1/art/{b['id']}", headers=headers, json={"in_rotation": False})
     assert (await client.post(f"/api/v1/art/{c['id']}/show", headers=headers)).status == 202
@@ -318,3 +322,21 @@ def test_stored_secrets_do_not_follow_a_new_address(tmp_path):
     with pytest.raises(ConfigError, match="Basic auth"):
         store.update({"TARGET_URL": "http://evil.example/a"})
     assert "evil" not in store.path.read_text()
+
+
+async def test_changing_the_set_keeps_the_painting_on_the_wall(client):
+    headers = bearer(client, "art")
+    ids = [(await upload(client, headers, f"{n}.jpg"))["id"] for n in "bcd"]
+    await client.put("/api/v1/rotation", headers=headers, json={"every": 1, "unit": "d"})
+
+    async def current():
+        return (await (await client.get("/api/v1/art", headers=headers)).json())["current"]
+
+    shown = await current()
+    other = next(i for i in ids if i != shown)
+    await client.patch(f"/api/v1/art/{other}", headers=headers, json={"in_rotation": False})
+    assert await current() == shown
+    await upload(client, headers, "a.jpg")  # sorts first, which would shift every position
+    assert await current() == shown
+    await client.delete(f"/api/v1/art/{other}", headers=headers)
+    assert await current() == shown

@@ -79,6 +79,14 @@ def _current(request: web.Request) -> str | None:
     return Path(settings.current_bg_image()).name
 
 
+def _keep_current(request: web.Request, shown: str | None) -> None:
+    """After the set of paintings changed, keep ``shown`` up until the next change."""
+    settings = request.app[SERVICE].settings
+    period = rotation_period(settings.bg_rotate, settings.interval_min)
+    if period and shown and request.app[BACKGROUNDS].path(shown):
+        request.app[BACKGROUNDS].set_anchor(shown, period, datetime.now().astimezone())
+
+
 def _painting(request: web.Request, name: str, current: str | None) -> dict:
     library = request.app[BACKGROUNDS]
     path = library.path(name)
@@ -168,10 +176,12 @@ async def upload_art(request: web.Request) -> web.Response:
             text[part.name] = (await _read_part(part, 1000)).decode("utf-8", "replace")
     if data is None:
         return json_error("expected a 'file' field")
+    shown = _current(request)
     try:
         name = await asyncio.to_thread(request.app[BACKGROUNDS].add, filename, data, **text)
     except BackgroundError as e:
         return json_error(str(e))
+    _keep_current(request, shown)
     log.info("Painting added: %s", name)
     return web.json_response(_painting(request, name, _current(request)), status=201)
 
@@ -184,7 +194,10 @@ async def update_art(request: web.Request) -> web.Response:
         return json_error(f"unknown field {sorted(unknown)[0]!r}")
     if "in_rotation" in body and not isinstance(body["in_rotation"], bool):
         return json_error("in_rotation must be true or false")
+    shown = _current(request)
     request.app[BACKGROUNDS].update(name, **body)
+    if "in_rotation" in body:
+        _keep_current(request, shown)
     return web.json_response(_painting(request, name, _current(request)))
 
 
@@ -206,7 +219,9 @@ async def delete_art(request: web.Request) -> web.Response:
             service.settings = _save(request, {"BG_IMAGE": others[0]})
         except ConfigError as e:
             return json_error(str(e))
+    shown = _current(request)
     library.delete(name)
+    _keep_current(request, shown)
     log.info("Painting deleted: %s", name)
     return web.json_response({"status": "deleted"})
 
@@ -229,14 +244,14 @@ async def set_rotation(request: web.Request) -> web.Response:
     """``{"enabled": false}`` or ``{"every": 4, "unit": "h"}`` (units: m, h, d)."""
     body = await _body(request)
     if body.get("enabled") is False:
-        changes = {"BG_ROTATE": "off"}
+        changes = {"BG_ROTATE": "off", "BG_ROTATE_EVERY": ""}
     else:
         every, unit = body.get("every"), body.get("unit")
         if type(every) is not int or not 1 <= every <= 9999 or unit not in ROTATION_UNITS:
             return json_error("every must be a whole number from 1 to 9999 and unit one of m, h, d")
         if not request.app[BACKGROUNDS].list():
             return json_error("upload a painting first", 409)
-        changes = {"BG_ROTATE": f"{every}{unit}"}
+        changes = {"BG_ROTATE": "cycle", "BG_ROTATE_EVERY": f"{every}{unit}"}
         if request.app[SERVICE].settings.style != "image":
             changes |= {"STYLE": "image", "BG_IMAGE": request.app[BACKGROUNDS].list()[0]}
     try:

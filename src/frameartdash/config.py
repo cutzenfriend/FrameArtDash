@@ -19,7 +19,6 @@ from zoneinfo import ZoneInfo
 from frameartdash.backgrounds import BackgroundError, Backgrounds, rotation_period
 
 STYLES = ("blur", "image", "gradient")
-ROTATIONS = ("off", "cycle", "daily")
 LAYOUTS = ("dashboard", "cards")
 
 
@@ -173,17 +172,18 @@ FIELDS: tuple[Field, ...] = (
     Field("UPLOAD_TIMEOUT", "Upload timeout (s)", "TV", "60", kind="number", advanced=True),
     # Look
     Field("STYLE", "Background", "Look", "blur", kind="select", options=STYLES),
-    Field("BG_IMAGE", "Background image", "Look", kind="background", help="Used with background = image"),
+    Field("BG_IMAGE", "Paintings", "Look", kind="background", help="Used with background = image"),
     Field(
         "BG_ROTATE",
-        "Rotate backgrounds",
+        "Rotate paintings",
         "Look",
         "off",
-        kind="select",
-        options=ROTATIONS,
-        help="With background = image: change between the paintings that are in rotation. "
-        "cycle = every refresh, daily, or a number with m, h or d such as 4h.",
+        kind="rotation",
+        help="off, cycle (every refresh), daily, or a number with m, h or d such as 4h.",
     ),
+    # Custom intervals live in their own key: 0.5.0 refuses to start on an unknown BG_ROTATE value,
+    # but ignores unknown keys, so going back to it stays possible.
+    Field("BG_ROTATE_EVERY", "Rotation interval", "Look", kind="rotation", help="Such as 30m, 4h or 2d."),
     Field("BG_GRADIENT", "Gradient colors", "Look", "#20242e,#0b0d12", help="Top,bottom"),
     Field("BLUR_RADIUS", "Blur radius", "Look", "60", kind="number", only="dashboard"),
     Field(
@@ -438,6 +438,9 @@ class Settings:
         if style not in STYLES:
             raise ConfigError(f"STYLE must be one of {', '.join(STYLES)}, got {style!r}")
         rotate = _str(env, "BG_ROTATE").lower() or "off"
+        every = _str(env, "BG_ROTATE_EVERY").lower()
+        if every and rotate != "off":
+            rotate = every
         try:
             rotation_period(rotate, 1)
         except BackgroundError as e:

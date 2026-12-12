@@ -111,15 +111,22 @@
   .box p { margin:0 0 14px; color:var(--muted); font-size:14px; }
   .row { display:flex; flex-wrap:wrap; gap:10px; align-items:center; }
 
-  .bgs { display:grid; grid-template-columns:repeat(auto-fill,minmax(170px,1fr)); gap:14px; margin-top:14px; }
-  .bg { position:relative; border-radius:10px; overflow:hidden; border:2px solid transparent; cursor:pointer; background:#0b0c0e; }
-  .bg img { width:100%; aspect-ratio:16/9; object-fit:cover; display:block; }
-  .bg.selected { border-color:var(--gold); }
-  .bg .name { font-size:12px; color:var(--muted); padding:6px 8px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  .bg .del { position:absolute; top:6px; right:6px; background:rgba(14,16,20,.8); border:0; color:var(--text); border-radius:6px; width:26px; height:26px; cursor:pointer; }
-  .bg .del:hover { color:var(--bad); }
-  .drop { border:1.5px dashed var(--line2); border-radius:10px; display:grid; place-items:center; text-align:center; color:var(--muted); font-size:13px; padding:12px; aspect-ratio:16/10; cursor:pointer; }
-  .drop.over { border-color:var(--gold); color:var(--gold); background:var(--gold-soft); }
+  .art { border-radius:10px; }
+  .art.over { outline:1.5px dashed var(--gold); outline-offset:8px; }
+  .art > label { display:block; font-size:13px; margin-bottom:4px; }
+  .help-line { font-size:12px; color:var(--faint); margin:4px 0 12px; }
+  .inp { padding:8px 10px; border-radius:9px; border:1px solid var(--line2); background:#0f1216; }
+  .inp.num { width:90px; }
+  .check { display:flex; align-items:center; gap:8px; cursor:pointer; }
+  .check input, .art-tick { width:16px; height:16px; accent-color:var(--gold); flex:none; }
+  .art-row { display:flex; flex-wrap:wrap; align-items:center; gap:10px; border-top:1px solid var(--line); padding:10px 0; }
+  .art-row img { width:96px; aspect-ratio:16/9; object-fit:cover; border-radius:4px; border:1px solid var(--line2); cursor:zoom-in; background:#0b0c0e; }
+  .art-text { flex:1; min-width:160px; line-height:1.35; }
+  .art-text small { display:block; color:var(--muted); }
+  .art-text .inp { display:block; width:100%; margin-bottom:6px; }
+  .art-foot { border-top:1px solid var(--line); padding-top:12px; }
+  .token { margin-top:14px; }
+  .token[hidden] { display:none; }
 
   code, pre { font-family:var(--mono); font-size:13px; }
   pre { background:#0b0d10; border:1px solid var(--line); border-radius:10px; padding:14px; overflow-x:auto; margin:0; }
@@ -223,6 +230,29 @@
   </section>
 
   <section>
+    <h2>Agent and app keys</h2>
+    <div class="box">
+      <h3>Let other software use the API</h3>
+      <p>A key works only on <code>/api/v1</code> and can never read or change settings, tokens or passwords.
+        An agent key can read Home Assistant entities by putting them on a card, so give it only to software you trust.</p>
+      <div id="keyList"></div>
+      <div class="row art-foot">
+        <input type="text" class="inp" id="keyName" placeholder="Name, such as My phone" maxlength="40" aria-label="Key name">
+        <select class="inp" id="keyScope" aria-label="Access">
+          <option value="art">Paintings only</option>
+          <option value="agent">Agent: cards and paintings</option>
+        </select>
+        <button class="btn small" type="button" id="createKey">Create key</button>
+        <span class="msg" id="keyMsg"></span>
+      </div>
+      <div class="token" id="newKey" hidden>
+        <p>Copy this key now. It is not shown again.</p>
+        <div class="key"><code id="newKeyValue"></code><button class="btn small" type="button" id="copyNewKey">Copy</button><button class="btn small ghost" type="button" id="hideNewKey">Done</button></div>
+      </div>
+    </div>
+  </section>
+
+  <section>
     <h2>Log</h2>
     <pre class="logs" id="logs"></pre>
   </section>
@@ -233,7 +263,8 @@
 <script src="/static/editor.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
-let schema = null, status = null, selectedBg = "", activeTab = null;
+let schema = null, status = null, activeTab = null;
+let art = null, editing = null, seenCurrent;
 let view = null, seenPreview = undefined;
 
 async function api(path, opts = {}) {
@@ -294,6 +325,8 @@ async function loadStatus() {
     $("pairMsg").className = "msg " + (p.state === "error" ? "bad" : (p.state === "paired" || (status.paired && p.state === "idle")) ? "ok" : "");
     $("pairBtn").disabled = p.state === "waiting";
   }
+  const due = art?.rotation?.next_change && Date.now() > Date.parse(art.rotation.next_change);
+  if (status.current_id !== seenCurrent || due) { seenCurrent = status.current_id; loadArt(); }
   $("apiKey").textContent = status.api_key_hint;
   $("restSnippet").textContent = restSnippet("<your API key>");
 }
@@ -432,7 +465,9 @@ function fieldHtml(f, value, secretSet) {
     input = `<input type="password" id="${id}" data-key="${f.key}" placeholder="${secretSet ? "•••••••• (unchanged)" : ""}" autocomplete="new-password">`;
     if (secretSet) input += `<div class="help"><span class="secret-state">● stored</span> · <a href="#" data-clear="${f.key}">remove</a></div>`;
   } else if (f.kind === "background") {
-    return `<div class="${cls}" style="grid-column:1/-1"><label>${esc(f.label)}</label>${help}<div class="bgs" id="bgs"></div></div>`;
+    return paintingsHtml(f);
+  } else if (f.kind === "rotation") {
+    return "";  // part of the paintings panel
   } else {
     input = `<input type="${f.kind === "number" ? "number" : "text"}" step="any" id="${id}" data-key="${f.key}" value="${esc(value)}" placeholder="${esc(f.default)}">`;
   }
@@ -450,7 +485,6 @@ const tvBox = `
 
 async function loadSettings() {
   schema = await api("/api/settings");
-  selectedBg = schema.values.BG_IMAGE || "";
   const tabs = $("tabs"), panels = $("panels");
   activeTab = activeTab || schema.groups[0];
   tabs.innerHTML = schema.groups.map((g) => `<button type="button" class="tab ${g === activeTab ? "active" : ""}" data-tab="${g}">${g}</button>`).join("");
@@ -476,7 +510,8 @@ async function loadSettings() {
     } catch (e) { $("pairMsg").textContent = e.message; $("pairMsg").className = "msg bad"; return; }
     loadStatus();
   };
-  renderBackgrounds(schema.backgrounds);
+  bindPaintings();
+  await loadArt();
   const layoutSel = $("f_LAYOUT");
   const applyMode = () => panels.classList.toggle("mode-cards", layoutSel && layoutSel.value === "cards");
   if (layoutSel) layoutSel.addEventListener("change", applyMode);
@@ -484,45 +519,199 @@ async function loadSettings() {
   loadStatus();
 }
 
-function renderBackgrounds(list) {
-  const el = $("bgs");
-  if (!el) return;
-  el.innerHTML = list.map((n) => `
-    <div class="bg ${n === selectedBg ? "selected" : ""}" data-name="${esc(n)}">
-      <img src="/api/backgrounds/${encodeURIComponent(n)}?thumb=1" alt="">
-      <div class="name">${esc(n)}</div>
-      <button type="button" class="del" title="Delete" data-del="${esc(n)}">✕</button>
-    </div>`).join("") + `<label class="drop" id="drop">Drop an image here<br>or click to upload<input type="file" accept="image/*" id="bgFile" hidden></label>`;
-  el.querySelectorAll(".bg").forEach((b) => b.onclick = (ev) => {
-    if (ev.target.dataset.del) return;
-    selectedBg = b.dataset.name;
-    el.querySelectorAll(".bg").forEach((x) => x.classList.toggle("selected", x === b));
-    const style = $("f_STYLE"); if (style) style.value = "image";
-  });
-  el.querySelectorAll("[data-del]").forEach((d) => d.onclick = async () => {
-    if (!confirm(`Delete ${d.dataset.del}?`)) return;
-    try { await api("/api/backgrounds/" + encodeURIComponent(d.dataset.del), { method: "DELETE" }); }
-    catch (e) { alert(e.message); return; }
-    if (selectedBg === d.dataset.del) selectedBg = "";
-    renderBackgrounds((await api("/api/backgrounds")).backgrounds);
-  });
-  const drop = $("drop"), file = $("bgFile");
-  file.onchange = () => file.files[0] && upload(file.files[0]);
-  drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("over"); };
-  drop.ondragleave = () => drop.classList.remove("over");
-  drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove("over"); e.dataTransfer.files[0] && upload(e.dataTransfer.files[0]); };
+// -- paintings ---------------------------------------------------------------
+// Everything here applies at once, through the same API that apps use.
+function paintingsHtml(f) {
+  return `<div class="art" id="art" style="grid-column:1/-1">
+    <label>Paintings</label>
+    <div class="help-line">Shown behind the picture when Background is "image". Changes here apply at once.</div>
+    <div class="row">
+      <label class="check"><input type="checkbox" id="rotOn" form="none"> Rotate every</label>
+      <input type="number" class="inp num" id="rotEvery" form="none" min="1" max="9999" step="1" value="4" aria-label="Interval">
+      <select class="inp" id="rotUnit" form="none" aria-label="Interval unit">
+        <option value="m">minutes</option><option value="h" selected>hours</option><option value="d">days</option>
+      </select>
+    </div>
+    <div class="help-line" id="rotNext"></div>
+    <div id="artList"></div>
+    <div class="row art-foot">
+      <button class="btn small" type="button" id="artAdd">Upload painting</button>
+      <input type="file" id="artFile" form="none" accept="image/jpeg,image/png,image/webp" multiple hidden>
+      <span class="msg" id="artMsg"></span>
+    </div>
+  </div>`;
 }
 
-async function upload(file) {
-  const fd = new FormData(); fd.append("file", file);
-  $("drop").textContent = "Uploading…";
-  try {
-    const { name } = await api("/api/backgrounds", { method: "POST", body: fd });
-    selectedBg = name;
-    const style = $("f_STYLE"); if (style) style.value = "image";
-  } catch (e) { alert("Upload failed: " + e.message); }
-  renderBackgrounds((await api("/api/backgrounds")).backgrounds);
+const jsonBody = (method, data) => ({ method, headers: { "content-type": "application/json" }, body: JSON.stringify(data) });
+const artUrl = (id) => "/api/v1/art/" + encodeURIComponent(id);
+
+function artMsg(text, bad) {
+  if (!$("artMsg")) return;
+  $("artMsg").textContent = text || "";
+  $("artMsg").className = "msg" + (bad ? " bad" : "");
 }
+
+// Keep the settings form in step, so a later "Save settings" does not undo a choice made here.
+function usingImage(id) {
+  if ($("f_STYLE")) $("f_STYLE").value = "image";
+  schema.values.STYLE = "image";
+  if (id) schema.values.BG_IMAGE = id;
+}
+
+async function loadArt() {
+  if (!$("artList")) return;
+  try { art = await api("/api/v1/art"); } catch (e) { artMsg(e.message, true); return; }
+  renderArt();
+}
+
+function renderArt() {
+  const r = art.rotation;
+  $("rotOn").checked = r.enabled;
+  if (r.every && document.activeElement !== $("rotEvery")) { $("rotEvery").value = r.every; $("rotUnit").value = r.unit; }
+  const titleOf = (id) => art.paintings.find((p) => p.id === id)?.title || "–";
+  $("rotNext").textContent = r.enabled
+    ? `Next change ${fmtTime(r.next_change)}: ${titleOf(r.next)}. It happens on the first refresh after that.`
+    : "Rotation is off.";
+  if (editing) return;  // do not wipe what is being typed
+  $("artList").innerHTML = art.paintings.length ? art.paintings.map((p) => `
+    <div class="art-row" data-id="${esc(p.id)}">
+      <input type="checkbox" class="art-tick" form="none" ${p.in_rotation ? "checked" : ""} title="In rotation" aria-label="In rotation: ${esc(p.title)}">
+      <img src="${artUrl(p.id)}/thumb" alt="">
+      <div class="art-text">${esc(p.title)}<small>${esc([p.artist, p.current ? "on screen" : ""].filter(Boolean).join(" · "))}</small></div>
+      <button type="button" class="btn small" data-act="show">Show now</button>
+      <button type="button" class="btn small" data-act="edit" title="Edit title and artist" aria-label="Edit title and artist">✎</button>
+      <button type="button" class="btn small danger" data-act="del" title="Delete" aria-label="Delete">✕</button>
+    </div>`).join("") : `<div class="art-row"><div class="art-text"><small>No paintings yet. Upload one, or drop files here.</small></div></div>`;
+}
+
+function editRow(row, p) {
+  editing = p.id;
+  row.innerHTML = `
+    <div class="art-text">
+      <input type="text" class="inp" form="none" data-f="title" maxlength="120" value="${esc(p.title)}" aria-label="Title" placeholder="Title">
+      <input type="text" class="inp" form="none" data-f="artist" maxlength="120" value="${esc(p.artist)}" aria-label="Artist" placeholder="Artist">
+    </div>
+    <button type="button" class="btn small" data-act="save">Save</button>
+    <button type="button" class="btn small ghost" data-act="cancel">Cancel</button>`;
+  row.querySelector("input").focus();
+}
+
+async function artAction(row, act) {
+  const id = row.dataset.id, p = art.paintings.find((x) => x.id === id);
+  if (!p) return;
+  if (act === "edit") { editing = null; renderArt(); return editRow($("artList").querySelector(`[data-id="${CSS.escape(id)}"]`), p); }
+  try {
+    if (act === "show") {
+      artMsg("Sending to the Frame…");
+      await api(artUrl(id) + "/show", { method: "POST" });
+      usingImage(id);
+      setTimeout(loadStatus, 300);
+    } else if (act === "save") {
+      const body = {};
+      row.querySelectorAll("[data-f]").forEach((el) => (body[el.dataset.f] = el.value));
+      await api(artUrl(id), jsonBody("PATCH", body));
+      editing = null;
+    } else if (act === "cancel") {
+      editing = null;
+    } else if (act === "del") {
+      if (!confirm(`Delete ${p.title}?`)) return;
+      await api(artUrl(id), { method: "DELETE" });
+      artMsg("");
+    }
+  } catch (e) { artMsg(e.message, true); return; }
+  await loadArt();
+}
+
+async function setRotation() {
+  const body = $("rotOn").checked ? { every: Number($("rotEvery").value), unit: $("rotUnit").value } : { enabled: false };
+  try {
+    await api("/api/v1/rotation", jsonBody("PUT", body));
+    if (body.every) usingImage();
+    artMsg("");
+  } catch (e) { artMsg(e.message, true); }
+  await loadArt();
+}
+
+async function uploadArt(files) {
+  for (const file of files) {
+    artMsg(`Uploading ${file.name}…`);
+    const fd = new FormData(); fd.append("file", file);
+    try { await api("/api/v1/art", { method: "POST", body: fd }); artMsg(""); }
+    catch (e) { artMsg(`Upload of ${file.name} failed: ${e.message}`, true); break; }
+  }
+  await loadArt();
+}
+
+function bindPaintings() {
+  const box = $("art");
+  if (!box) return;
+  editing = null;
+  $("rotOn").onchange = setRotation;
+  for (const id of ["rotEvery", "rotUnit"]) $(id).onchange = () => $("rotOn").checked && setRotation();
+  $("artAdd").onclick = () => $("artFile").click();
+  $("artFile").onchange = async (e) => { await uploadArt([...e.target.files]); e.target.value = ""; };
+  box.ondragover = (e) => { e.preventDefault(); box.classList.add("over"); };
+  box.ondragleave = (e) => { if (!box.contains(e.relatedTarget)) box.classList.remove("over"); };
+  box.ondrop = (e) => { e.preventDefault(); box.classList.remove("over"); uploadArt([...e.dataTransfer.files]); };
+  const list = $("artList");
+  list.onclick = (e) => {
+    const row = e.target.closest("[data-id]");
+    if (!row) return;
+    if (e.target.tagName === "IMG") return zoom(artUrl(row.dataset.id) + "/image");
+    const button = e.target.closest("[data-act]");
+    if (button) artAction(row, button.dataset.act);
+  };
+  list.onchange = async (e) => {
+    if (!e.target.classList.contains("art-tick")) return;
+    try {
+      await api(artUrl(e.target.closest("[data-id]").dataset.id), jsonBody("PATCH", { in_rotation: e.target.checked }));
+      artMsg("");
+    } catch (err) { artMsg(err.message, true); }
+    await loadArt();
+  };
+  list.onkeydown = (e) => {
+    const row = e.target.closest("[data-id]");
+    if (!row || !e.target.dataset.f) return;
+    if (e.key === "Enter") { e.preventDefault(); artAction(row, "save"); }
+    if (e.key === "Escape") artAction(row, "cancel");
+  };
+}
+
+// -- agent and app keys ------------------------------------------------------
+const SCOPE_NAMES = { art: "Paintings only", agent: "Agent: cards and paintings" };
+
+async function loadKeys() {
+  const { keys } = await api("/api/keys");
+  $("keyList").innerHTML = keys.map((k) => `
+    <div class="art-row">
+      <div class="art-text">${esc(k.name)}<small>${esc(SCOPE_NAMES[k.scope] || k.scope)} · ${esc(k.hint)} · ${k.last_used ? "last used " + esc(fmtTime(k.last_used)) : "never used"}</small></div>
+      <button type="button" class="btn small danger" data-revoke="${esc(k.id)}" data-name="${esc(k.name)}">Revoke</button>
+    </div>`).join("") || `<div class="art-row"><div class="art-text"><small>No keys yet.</small></div></div>`;
+  $("keyList").querySelectorAll("[data-revoke]").forEach((b) => b.onclick = async () => {
+    if (!confirm(`Revoke the key "${b.dataset.name}"? Whatever uses it stops working.`)) return;
+    await api("/api/keys/" + encodeURIComponent(b.dataset.revoke), { method: "DELETE" });
+    loadKeys();
+  });
+}
+
+const hideNewKey = () => { $("newKey").hidden = true; $("newKeyValue").textContent = ""; };
+
+$("createKey").onclick = async () => {
+  $("keyMsg").textContent = "";
+  try {
+    const made = await api("/api/keys", jsonBody("POST", { name: $("keyName").value, scope: $("keyScope").value }));
+    $("newKeyValue").textContent = made.key;
+    $("newKey").hidden = false;
+    $("keyName").value = "";
+  } catch (e) { $("keyMsg").textContent = e.message; $("keyMsg").className = "msg bad"; return; }
+  loadKeys();
+};
+$("copyNewKey").onclick = async () => {
+  const ok = await copyText($("newKeyValue").textContent);
+  $("copyNewKey").textContent = ok ? "Copied" : "Select and copy by hand";
+  setTimeout(() => ($("copyNewKey").textContent = "Copy"), ok ? 1500 : 6000);
+};
+$("hideNewKey").onclick = hideNewKey;
 
 $("advToggle").onchange = (e) => $("panels").classList.toggle("show-adv", e.target.checked);
 
@@ -532,7 +721,8 @@ $("settingsForm").onsubmit = async (e) => {
   $("panels").querySelectorAll("[data-key]").forEach((el) => {
     values[el.dataset.key] = el.type === "checkbox" ? String(el.checked) : el.value;
   });
-  values.BG_IMAGE = selectedBg;
+  // The paintings panel saves its own choices; only make sure "image" has one to show.
+  if (values.STYLE === "image" && !schema.values.BG_IMAGE && art?.paintings.length) values.BG_IMAGE = art.paintings[0].id;
   const msg = $("saveMsg");
   try {
     await api("/api/settings", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ values }) });
@@ -542,6 +732,7 @@ $("settingsForm").onsubmit = async (e) => {
 };
 
 loadSettings();
+loadKeys();
 loadLogs();
 setInterval(loadStatus, 4000);
 setInterval(loadLogs, 6000);

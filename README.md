@@ -192,6 +192,7 @@ All settings are edited in the web UI and stored in `/data/settings.json` (keep 
 |---|---|---|
 | `STYLE` | `blur` | Background: `blur`, `image` or `gradient` |
 | `BG_IMAGE` | | Background image for `STYLE=image`: a file uploaded in the UI, or an absolute path |
+| `BG_ROTATE` | `off` | Change between the uploaded paintings: `off`, `cycle` (every refresh), `daily`, or a number with `m`, `h` or `d` such as `4h` |
 | `BG_GRADIENT` | `#20242e,#0b0d12` | Top and bottom color for `STYLE=gradient` |
 | `BLUR_RADIUS` | `60` | Blur strength for `STYLE=blur` |
 | `BLUR_BRIGHTNESS` | `0.45` | Brightness of the blurred background (1 = unchanged) |
