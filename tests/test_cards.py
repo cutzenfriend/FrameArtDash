@@ -168,7 +168,7 @@ async def test_token_only_goes_to_the_ha_origin():
     from aiohttp import web
 
     seen: dict[str, list] = {"ha": [], "other": []}
-    jpeg = (await _tiny_jpeg())
+    jpeg = await _tiny_jpeg()
 
     async def other_img(request):
         seen["other"].append(request.headers.get("Authorization"))
